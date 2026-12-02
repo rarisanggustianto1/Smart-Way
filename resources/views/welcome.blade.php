@@ -93,7 +93,7 @@
           <span>Admin (CRUD)</span>
         </button>
       </div>
-      <button id="btnLogoutAdmin" onclick="logoutAdmin()" title="Keluar dari sesi Admin" class="hidden items-center gap-1 bg-rose-600 hover:bg-rose-700 border border-rose-400/40 text-white text-xs px-2.5 py-2 rounded-lg font-semibold transition">
+      <button id="btnLogoutAdmin" onclick="bukaModalKonfirmasiLogout()" title="Keluar dari sesi Admin" class="hidden items-center gap-1 bg-rose-600 hover:bg-rose-700 border border-rose-400/40 text-white text-xs px-2.5 py-2 rounded-lg font-semibold transition">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
         </svg>
@@ -480,6 +480,38 @@
     </div>
   </div>
 
+  <!-- Modal Konfirmasi Keluar Akun Admin -->
+  <div id="modalKonfirmasiLogout" class="hidden fixed inset-0 bg-slate-900/65 backdrop-blur-xs z-[1150] flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full overflow-hidden shadow-2xl border border-slate-200">
+      <div class="bg-[#0b2545] text-white px-5 py-3.5 border-b-2 border-[#f26522] flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <svg class="w-4 h-4 text-rose-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
+          </svg>
+          <h3 class="font-bold text-sm">Konfirmasi Keluar Admin</h3>
+        </div>
+        <button type="button" onclick="tutupModalKonfirmasiLogout()" class="text-slate-300 hover:text-white text-lg leading-none">&times;</button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div class="flex items-start gap-3">
+          <div class="w-9 h-9 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+            </svg>
+          </div>
+          <div class="text-xs text-slate-600 leading-relaxed">
+            <p class="font-bold text-slate-800 text-sm mb-1">Keluar dari akun <span id="logoutAdminTargetName">Admin</span>?</p>
+            <p>Setelah keluar, tampilan akan kembali ke <b>Mode Masyarakat (Hanya Baca)</b> dan fitur CRUD tidak dapat diakses sampai Anda login kembali.</p>
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="tutupModalKonfirmasiLogout()" class="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition">Batal</button>
+          <button type="button" id="btnKonfirmasiLogout" onclick="logoutAdmin()" class="px-4 py-2 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg shadow-sm transition">Ya, Keluar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Form Tambah / Edit Data PostgreSQL -->
   <div id="modalCRUD" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[1100] flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200">
@@ -789,12 +821,34 @@
       }
     }
 
+    function bukaModalKonfirmasiLogout() {
+      const targetName = document.getElementById('logoutAdminTargetName');
+      if (targetName) targetName.innerText = authState?.user?.name || 'Admin';
+      document.getElementById('modalKonfirmasiLogout').classList.remove('hidden');
+    }
+
+    function tutupModalKonfirmasiLogout() {
+      document.getElementById('modalKonfirmasiLogout').classList.add('hidden');
+    }
+
     async function logoutAdmin() {
+      const btn = document.getElementById('btnKonfirmasiLogout');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = 'Keluar...';
+      }
       try {
         const resp = await apiFetch('/api/auth/logout', { method: 'POST' });
         const json = await resp.json();
         if (json.csrf_token) updateCsrfToken(json.csrf_token);
-      } catch (err) {}
+      } catch (err) {
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = 'Ya, Keluar';
+        }
+      }
+      tutupModalKonfirmasiLogout();
       authState = { authenticated: false, isAdmin: false, user: null };
       terapkanTampilanAuth();
       setMode('publik');
