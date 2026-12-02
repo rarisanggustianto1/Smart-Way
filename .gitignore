@@ -26,3 +26,6 @@ Homestead.yaml
 Thumbs.db
 temp_*.json
 *.bak
+
+.vercel
+.env*
