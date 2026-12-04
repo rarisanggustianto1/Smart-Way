@@ -22,6 +22,10 @@ Route::get('/curah-hujan/template-csv', [WebGisController::class, 'downloadTempl
 Route::post('/evakuasi/pilih-rute', [WebGisController::class, 'pilihRuteEvakuasi']);
 Route::get('/evakuasi/ringkasan', [WebGisController::class, 'ringkasanEvakuasi']);
 Route::post('/laporan-banjir', [WebGisController::class, 'laporBanjirWarga']);
+Route::get('/laporan-banjir/lacak/{kode}', [WebGisController::class, 'lacakLaporanBanjir']);
+Route::post('/laporan-banjir/{id}/konfirmasi', [WebGisController::class, 'konfirmasiLaporanBanjir']);
+Route::get('/early-warning', [WebGisController::class, 'earlyWarning']);
+Route::get('/executive-summary', [WebGisController::class, 'executiveSummary']);
 
 // Endpoint CRUD & Modifikasi Data (Wajib Login Role Admin)
 Route::middleware('admin')->group(function () {
@@ -35,6 +39,7 @@ Route::middleware('admin')->group(function () {
 
     Route::post('/tes', [WebGisController::class, 'storeTes']);
     Route::put('/tes/{id}', [WebGisController::class, 'updateTes']);
+    Route::put('/admin/tes/{id}/logistik', [WebGisController::class, 'updateLogistikTes']);
     Route::delete('/tes/{id}', [WebGisController::class, 'destroyTes']);
 
     Route::post('/banjir', [WebGisController::class, 'storeBanjir']);

@@ -117,6 +117,9 @@ class WebGisController extends Controller
                             'keterangan' => $r->keterangan,
                             'status_verifikasi' => $r->status_verifikasi,
                             'is_laporan_warga' => str_contains((string)$r->keterangan, '[LAPORAN WARGA]'),
+                            'kode_tiket' => $r->kode_tiket ?? null,
+                            'jumlah_konfirmasi' => (int)($r->jumlah_konfirmasi ?? 1),
+                            'catatan_tindak_lanjut' => $r->catatan_tindak_lanjut ?? null,
                         ]
                     ];
                 }
@@ -161,6 +164,10 @@ class WebGisController extends Controller
                             'persen_terisi' => round(min(100, ($terisi / $kapMaks) * 100), 1),
                             'fasilitas' => $r->fasilitas,
                             'status_operasional' => $statusOp,
+                            'status_logistik' => $this->parseStatusLogistik($r->status_logistik ?? null),
+                            'kebutuhan_mendesak' => $r->kebutuhan_mendesak ?? null,
+                            'ramah_disabilitas' => (bool)($r->ramah_disabilitas ?? true),
+                            'ada_tenaga_medis' => (bool)($r->ada_tenaga_medis ?? true),
                         ]
                     ];
                 }
@@ -209,6 +216,7 @@ class WebGisController extends Controller
     public function rekomendasiKebijakan(Request $req, int $titikAwalId)
     {
         $jumlahOrang = max(1, (int)$req->input('jumlah_orang', 1));
+        $kelompokRentan = (int)$req->input('kelompok_rentan', 0) === 1;
 
         $rutes = DB::table('rute_evakuasis')
             ->where('titik_awal_id', $titikAwalId)
@@ -222,6 +230,13 @@ class WebGisController extends Controller
             if (!isset($tesMap[$t->nama_tes])) {
                 $tesMap[$t->nama_tes] = $t;
             }
+        }
+        if ($kelompokRentan) {
+            $rutes = $rutes->sortBy(function ($r) use ($tesMap) {
+                $t = $tesMap[$r->tujuan_tes] ?? null;
+                $inklusif = (bool)($t && (int)($t->ramah_disabilitas ?? 1) === 1 && (int)($t->ada_tenaga_medis ?? 1) === 1);
+                return $inklusif ? 0 : 1;
+            })->values();
         }
 
         // Ambil titik banjir valid & terverifikasi Bandar Lampung untuk menghitung paparan banjir di tiap jalur
@@ -261,6 +276,16 @@ class WebGisController extends Controller
 
             $geom = json_decode($r->geom_json, true);
             $banjirDiJalur = $this->hitungBanjirPadaGeometri($geom, $validFloods, 300);
+            $inklusif = (bool)($tes && (int)($tes->ramah_disabilitas ?? 1) === 1 && (int)($tes->ada_tenaga_medis ?? 1) === 1);
+
+            if ($kelompokRentan && $inklusif && $aktifTersedia && $cukupRombongan && count($banjirDiJalur) === 0 && !$utamaTerpilih) {
+                $statusRekomendasi = 'DIREKOMENDASIKAN UTAMA';
+                $utamaTerpilih = true;
+            } elseif ($kelompokRentan && count($banjirDiJalur) > 0) {
+                $statusRekomendasi = 'Dialihkan';
+            } elseif ($kelompokRentan && !$inklusif) {
+                $statusRekomendasi = 'Dialihkan';
+            }
 
             $hasil[] = [
                 'id' => $r->id,
@@ -280,6 +305,9 @@ class WebGisController extends Controller
                 'cukup_untuk_rombongan' => $cukupRombongan,
                 'jumlah_banjir_di_jalur' => count($banjirDiJalur),
                 'status_rekomendasi' => $statusRekomendasi,
+                'kelompok_rentan' => $kelompokRentan,
+                'ramah_disabilitas' => $inklusif,
+                'badge_inklusif' => $inklusif,
                 'geometry' => $geom,
             ];
         }
@@ -799,6 +827,15 @@ class WebGisController extends Controller
             'terisi_saat_ini' => (int)$req->input('terisi_saat_ini', 0),
             'fasilitas' => $req->input('fasilitas', 'Tenda, Pos Kesehatan, Dapur Umum, MCK'),
             'status_operasional' => $req->input('status_operasional', 'Aktif'),
+            'status_logistik' => json_encode([
+                'makanan' => 'Tersedia',
+                'air_bersih' => 'Tersedia',
+                'selimut' => 'Tersedia',
+                'obat_p3k' => 'Tersedia',
+            ]),
+            'kebutuhan_mendesak' => null,
+            'ramah_disabilitas' => true,
+            'ada_tenaga_medis' => true,
             'lat' => (float)$req->input('lat'),
             'lng' => (float)$req->input('lng'),
             'created_at' => now(),
@@ -810,11 +847,44 @@ class WebGisController extends Controller
     public function updateTes(Request $req, int $id)
     {
         $data = array_filter($req->only([
-            'nama_tes', 'kapasitas_maks', 'terisi_saat_ini', 'fasilitas', 'status_operasional', 'lat', 'lng'
+            'nama_tes', 'kapasitas_maks', 'terisi_saat_ini', 'fasilitas', 'status_operasional', 'lat', 'lng',
+            'status_logistik', 'kebutuhan_mendesak', 'ramah_disabilitas', 'ada_tenaga_medis'
         ]), fn($v) => $v !== null);
         $data['updated_at'] = now();
         DB::table('posko_tes')->where('id', $id)->update($data);
         return response()->json(['message' => 'Posko TES diperbarui']);
+    }
+
+    public function updateLogistikTes(Request $req, int $id)
+    {
+        $row = DB::table('posko_tes')->where('id', $id)->first();
+        if (!$row) {
+            return response()->json(['message' => 'Posko TES tidak ditemukan.'], 404);
+        }
+
+        $status = [
+            'makanan' => $req->input('makanan', $this->parseStatusLogistik($row->status_logistik ?? null)['makanan']),
+            'air_bersih' => $req->input('air_bersih', $this->parseStatusLogistik($row->status_logistik ?? null)['air_bersih']),
+            'selimut' => $req->input('selimut', $this->parseStatusLogistik($row->status_logistik ?? null)['selimut']),
+            'obat_p3k' => $req->input('obat_p3k', $this->parseStatusLogistik($row->status_logistik ?? null)['obat_p3k']),
+        ];
+        $valid = ['Tersedia', 'Menipis', 'Habis'];
+        foreach ($status as $key => $value) {
+            $status[$key] = in_array($value, $valid, true) ? $value : 'Tersedia';
+        }
+
+        DB::table('posko_tes')->where('id', $id)->update([
+            'status_logistik' => json_encode($status),
+            'kebutuhan_mendesak' => $req->input('kebutuhan_mendesak'),
+            'ramah_disabilitas' => filter_var($req->input('ramah_disabilitas', true), FILTER_VALIDATE_BOOLEAN),
+            'ada_tenaga_medis' => filter_var($req->input('ada_tenaga_medis', true), FILTER_VALIDATE_BOOLEAN),
+            'updated_at' => now(),
+        ]);
+
+        return response()->json([
+            'message' => 'Status logistik Posko TES diperbarui.',
+            'status_logistik' => $status,
+        ]);
     }
 
     public function destroyTes(int $id)
@@ -856,18 +926,64 @@ class WebGisController extends Controller
             'tinggi_air_cm' => $tinggiAir,
             'keterangan' => $keteranganTag,
             'status_verifikasi' => 'Menunggu Verifikasi',
+            'kode_tiket' => null,
+            'jumlah_konfirmasi' => 1,
             'lat' => $lat,
             'lng' => $lng,
             'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $kodeTiket = 'SIGAP-' . $tahun . '-' . str_pad((string)$id, 4, '0', STR_PAD_LEFT);
+        DB::table('titik_banjirs')->where('id', $id)->update([
+            'kode_tiket' => $kodeTiket,
             'updated_at' => now(),
         ]);
 
         return response()->json([
             'message' => "Laporan banjir di {$namaLokasi} (Kec. {$kecamatan}) berhasil dikirim! Status: Menunggu Verifikasi Admin BPBD.",
             'id' => $id,
+            'kode_tiket' => $kodeTiket,
             'kecamatan' => $kecamatan,
             'status_verifikasi' => 'Menunggu Verifikasi',
         ], 201);
+    }
+
+    public function lacakLaporanBanjir(string $kode)
+    {
+        $row = DB::table('titik_banjirs')->where('kode_tiket', strtoupper(trim($kode)))->first();
+        if (!$row) {
+            return response()->json(['message' => 'Kode tiket tidak ditemukan.'], 404);
+        }
+        return response()->json([
+            'kode_tiket' => $row->kode_tiket,
+            'status_verifikasi' => $row->status_verifikasi,
+            'tinggi_air_cm' => (int)$row->tinggi_air_cm,
+            'kecamatan' => $row->kecamatan,
+            'jumlah_konfirmasi' => (int)($row->jumlah_konfirmasi ?? 1),
+            'catatan_tindak_lanjut' => $row->catatan_tindak_lanjut ?? null,
+        ]);
+    }
+
+    public function konfirmasiLaporanBanjir(int $id)
+    {
+        $row = DB::table('titik_banjirs')->where('id', $id)->first();
+        if (!$row) {
+            return response()->json(['message' => 'Laporan tidak ditemukan.'], 404);
+        }
+        if ($row->status_verifikasi !== 'Menunggu Verifikasi') {
+            return response()->json(['message' => 'Laporan sudah tidak dalam status menunggu verifikasi.'], 422);
+        }
+        $jumlah = (int)($row->jumlah_konfirmasi ?? 1) + 1;
+        DB::table('titik_banjirs')->where('id', $id)->update([
+            'jumlah_konfirmasi' => $jumlah,
+            'updated_at' => now(),
+        ]);
+        return response()->json([
+            'message' => 'Konfirmasi kejadian berhasil ditambahkan.',
+            'id' => $id,
+            'kode_tiket' => $row->kode_tiket,
+            'jumlah_konfirmasi' => $jumlah,
+        ]);
     }
 
     public function daftarLaporanBanjir()
@@ -879,6 +995,7 @@ class WebGisController extends Controller
                   ->orWhere('keterangan', 'like', '%[LAPORAN WARGA]%');
             })
             ->where('status_verifikasi', '!=', 'Ditolak')
+            ->orderByRaw("CASE WHEN jumlah_konfirmasi >= 3 AND status_verifikasi = 'Menunggu Verifikasi' THEN 0 ELSE 1 END")
             ->orderByRaw("CASE WHEN status_verifikasi = 'Menunggu Verifikasi' THEN 0 WHEN status_verifikasi = 'Terverifikasi' THEN 1 ELSE 2 END")
             ->orderByDesc('id')
             ->get();
@@ -897,6 +1014,10 @@ class WebGisController extends Controller
             }
             $items[] = [
                 'id' => (int)$r->id,
+                'kode_tiket' => $r->kode_tiket ?? null,
+                'jumlah_konfirmasi' => (int)($r->jumlah_konfirmasi ?? 1),
+                'prioritas_warga' => ((int)($r->jumlah_konfirmasi ?? 1) >= 3),
+                'catatan_tindak_lanjut' => $r->catatan_tindak_lanjut ?? null,
                 'nama_lokasi' => $r->nama_lokasi,
                 'kecamatan' => $r->kecamatan,
                 'tinggi_air_cm' => (int)($r->tinggi_air_cm ?? 40),
@@ -925,6 +1046,13 @@ class WebGisController extends Controller
         }
 
         $aksi = strtolower(trim((string)$req->input('aksi', 'verifikasi')));
+        $catatan = trim((string)$req->input('catatan_tindak_lanjut', ''));
+        if ($catatan !== '') {
+            DB::table('titik_banjirs')->where('id', $id)->update([
+                'catatan_tindak_lanjut' => $catatan,
+                'updated_at' => now(),
+            ]);
+        }
 
         // 1. Tolak / Hapus permanen (untuk laporan palsu / bersih data demo)
         if (in_array($aksi, ['tolak', 'hapus'], true)) {
@@ -1463,6 +1591,163 @@ class WebGisController extends Controller
             'message' => "Periode {$periode} dihapus ({$deleted} baris).",
             'deleted' => $deleted,
         ]);
+    }
+
+    public function earlyWarning()
+    {
+        $latestPeriode = DB::table('curah_hujan_bulanans')
+            ->select('periode')
+            ->distinct()
+            ->orderByDesc('periode')
+            ->value('periode');
+
+        $rainMap = [];
+        if ($latestPeriode) {
+            foreach (DB::table('curah_hujan_bulanans')->where('periode', $latestPeriode)->get() as $rain) {
+                $rainMap[$this->normalizeKecKey($rain->nama_kecamatan)] = (float)$rain->curah_hujan_mm;
+            }
+        }
+
+        $floodMap = [];
+        foreach (DB::table('titik_banjirs')->where('status_verifikasi', 'Terverifikasi')->get() as $flood) {
+            $key = $this->normalizeKecKey($flood->kecamatan);
+            $floodMap[$key] = ($floodMap[$key] ?? 0) + 1;
+        }
+
+        $wilayah = [];
+        foreach (DB::table('kecamatans')->orderBy('nama_kecamatan')->get() as $kec) {
+            $key = $this->normalizeKecKey($kec->nama_kecamatan);
+            $rain = $rainMap[$key] ?? 0;
+            $activeFloods = $floodMap[$key] ?? 0;
+            if ($rain > 325 && $activeFloods >= 3) {
+                $status = 'AWAS';
+            } elseif ($rain > 250 && $activeFloods >= 2) {
+                $status = 'SIAGA';
+            } elseif ($rain >= 175 || $activeFloods >= 1) {
+                $status = 'WASPADA';
+            } else {
+                $status = 'NORMAL';
+            }
+            $wilayah[] = [
+                'nama_kecamatan' => $kec->nama_kecamatan,
+                'curah_hujan_mm' => round($rain, 1),
+                'banjir_aktif' => $activeFloods,
+                'status' => $status,
+            ];
+        }
+
+        $poskoTersedia = [];
+        foreach (DB::table('posko_tes')->where('status_operasional', 'Aktif')->get() as $tes) {
+            $sisa = max(0, (int)$tes->kapasitas_maks - (int)$tes->terisi_saat_ini);
+            if ($sisa > 0) {
+                $poskoTersedia[] = [
+                    'id' => $tes->id,
+                    'nama_tes' => $tes->nama_tes,
+                    'sisa_kapasitas' => $sisa,
+                    'status_logistik' => $this->parseStatusLogistik($tes->status_logistik ?? null),
+                    'kebutuhan_mendesak' => $tes->kebutuhan_mendesak,
+                    'lat' => (float)$tes->lat,
+                    'lng' => (float)$tes->lng,
+                ];
+            }
+        }
+
+        $peringatan = array_values(array_filter($wilayah, fn($w) => in_array($w['status'], ['AWAS', 'SIAGA'], true)));
+        return response()->json([
+            'periode' => $latestPeriode,
+            'peringatan' => $peringatan,
+            'wilayah' => $wilayah,
+            'posko_tersedia' => $poskoTersedia,
+        ]);
+    }
+
+    public function executiveSummary()
+    {
+        $rainMap = [];
+        $latestPeriode = DB::table('curah_hujan_bulanans')->select('periode')->distinct()->orderByDesc('periode')->value('periode');
+        if ($latestPeriode) {
+            foreach (DB::table('curah_hujan_bulanans')->where('periode', $latestPeriode)->get() as $rain) {
+                $rainMap[$this->normalizeKecKey($rain->nama_kecamatan)] = (float)$rain->curah_hujan_mm;
+            }
+        }
+        $floodMap = [];
+        foreach (DB::table('titik_banjirs')->where('status_verifikasi', 'Terverifikasi')->get() as $flood) {
+            $key = $this->normalizeKecKey($flood->kecamatan);
+            $floodMap[$key] = ($floodMap[$key] ?? 0) + 1;
+        }
+
+        $distribution = ['AWAS' => 0, 'SIAGA' => 0, 'WASPADA' => 0, 'NORMAL' => 0];
+        $districtSummary = [];
+        foreach (DB::table('kecamatans')->orderBy('nama_kecamatan')->get() as $kec) {
+            $key = $this->normalizeKecKey($kec->nama_kecamatan);
+            $rain = $rainMap[$key] ?? 0;
+            $floodCount = $floodMap[$key] ?? 0;
+            if ($rain > 325 && $floodCount >= 3) $level = 'AWAS';
+            elseif ($rain > 250 && $floodCount >= 2) $level = 'SIAGA';
+            elseif ($rain >= 175 || $floodCount >= 1) $level = 'WASPADA';
+            else $level = 'NORMAL';
+            $distribution[$level]++;
+            $districtSummary[] = ['nama_kecamatan' => $kec->nama_kecamatan, 'level' => $level, 'banjir_aktif' => $floodCount];
+        }
+
+        $capacity = 0;
+        $occupied = 0;
+        $logisticsHelp = [];
+        foreach (DB::table('posko_tes')->get() as $tes) {
+            $capacity += (int)$tes->kapasitas_maks;
+            $occupied += (int)$tes->terisi_saat_ini;
+            $logistics = $this->parseStatusLogistik($tes->status_logistik ?? null);
+            $needsHelp = $tes->kebutuhan_mendesak || in_array('Habis', $logistics, true) || in_array('Menipis', $logistics, true);
+            if ($needsHelp) {
+                $logisticsHelp[] = [
+                    'id' => $tes->id,
+                    'nama_tes' => $tes->nama_tes,
+                    'kebutuhan_mendesak' => $tes->kebutuhan_mendesak,
+                    'status_logistik' => $logistics,
+                ];
+            }
+        }
+
+        $totalReports = DB::table('titik_banjirs')->where('keterangan', 'like', '%[LAPORAN WARGA]%')->count();
+        $verifiedReports = DB::table('titik_banjirs')
+            ->where('keterangan', 'like', '%[LAPORAN WARGA]%')
+            ->where('status_verifikasi', 'Terverifikasi')
+            ->count();
+
+        $jalanStatus = ['Aman' => 0, 'Waspada' => 0, 'Terdampak' => 0];
+        foreach (DB::table('jaringan_jalans')->get() as $jalan) {
+            $status = strtolower((string)$jalan->status_akses);
+            if (str_contains($status, 'dampak') || str_contains($status, 'tertutup') || str_contains($status, 'banjir')) $jalanStatus['Terdampak']++;
+            elseif (str_contains($status, 'waspada') || str_contains($status, 'sebagi')) $jalanStatus['Waspada']++;
+            else $jalanStatus['Aman']++;
+        }
+
+        return response()->json([
+            'periode' => $latestPeriode,
+            'kecamatan_terdampak' => array_sum(array_filter($distribution, fn($count, $level) => $level !== 'NORMAL', ARRAY_FILTER_USE_BOTH)),
+            'distribusi_peringatan' => $distribution,
+            'ringkasan_kecamatan' => $districtSummary,
+            'total_kapasitas_posko' => $capacity,
+            'total_pengungsi_terisi' => $occupied,
+            'persentase_okupansi' => $capacity > 0 ? round(($occupied / $capacity) * 100, 1) : 0,
+            'total_laporan_warga' => $totalReports,
+            'total_laporan_terverifikasi' => $verifiedReports,
+            'posko_bantuan_logistik' => $logisticsHelp,
+            'status_jalur_evakuasi' => $jalanStatus,
+        ]);
+    }
+
+    private function parseStatusLogistik(?string $raw): array
+    {
+        $defaults = [
+            'makanan' => 'Tersedia',
+            'air_bersih' => 'Tersedia',
+            'selimut' => 'Tersedia',
+            'obat_p3k' => 'Tersedia',
+        ];
+        if (!$raw) return $defaults;
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? array_merge($defaults, $decoded) : $defaults;
     }
 
     private function findColIndex(array $headers, array $candidates): ?int
